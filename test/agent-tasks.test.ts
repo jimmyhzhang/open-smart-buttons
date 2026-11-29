@@ -72,7 +72,10 @@ test('CLI runner forwards skills and shell metacharacters as stdin, keeps projec
   mkdirSync(bin);
   resetUserPathForTests([bin]);
   t.after(() => { resetUserPathForTests(); rmSync(dir, { recursive: true, force: true }); });
+  // Wrapped in an async function: Node 22 loads an extensionless script as CommonJS, where a
+  // top-level await is a syntax error (newer Node detects it as an ES module instead).
   const fixture = `#!${process.execPath}
+(async () => {
 let input=''; for await (const c of process.stdin) input+=c;
 const args=process.argv.slice(2);
 if(input==='wait') { setInterval(()=>{},1000); }
@@ -82,6 +85,7 @@ else if(args[0]==='exec') {
 } else {
   console.log(JSON.stringify({result:JSON.stringify({input,args,cwd:process.cwd()}), permission_denials:input==='deny'?[{tool_name:'Bash'}]:[]}));
 }
+})();
 `;
   for (const tool of ['codex', 'claude']) writeFileSync(join(bin, tool), fixture, { mode: 0o755 });
   const marker = join(dir, 'injected');
