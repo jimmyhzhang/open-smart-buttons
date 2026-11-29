@@ -110,10 +110,14 @@ test('the deck stays centered while key options scroll independently', { timeout
     const panel = page.getByRole('complementary', { name: 'Key workspace' });
     const deck = page.getByRole('region', { name: 'Your deck' });
 
-    for (const [width, height] of [[1280, 820], [960, 620]] as const) {
-      await app.evaluate(({ BrowserWindow }, { width, height }) => {
-        BrowserWindow.getAllWindows().find(w => new URL(w.webContents.getURL()).search === '')?.setContentSize(width, height);
-      }, { width, height });
+    for (const [requestedWidth, requestedHeight] of [[1280, 820], [960, 620]] as const) {
+      // macOS keeps a window on screen, so a small display (some CI runners) shrinks the larger
+      // size. Wait for the size the window actually got, not the one requested.
+      const [width, height] = await app.evaluate(({ BrowserWindow }, { width, height }) => {
+        const win = BrowserWindow.getAllWindows().find(w => new URL(w.webContents.getURL()).search === '')!;
+        win.setContentSize(width, height);
+        return win.getContentSize();
+      }, { width: requestedWidth, height: requestedHeight });
       await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, { width, height });
       await page.locator('#deck-key-0').click();
       const options = panel.locator('details').filter({ has: page.locator('summary', { hasText: /^More key options$/ }) });
