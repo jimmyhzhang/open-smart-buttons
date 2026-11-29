@@ -24,7 +24,10 @@ for (const d of list) {
   const m = modelByProductId(d.productId);
   console.log(`  ${m?.name ?? 'unknown'}  pid=0x${d.productId.toString(16).padStart(4, '0')}  serial=${d.serialNumber}  usagePage=0x${(d.usagePage ?? 0).toString(16)}  path=${d.path}`);
 }
-const target = list.find((d) => modelByProductId(d.productId)?.supported);
+// --pid 0x00b8 picks one device when several are plugged in.
+const pidArg = process.argv.indexOf('--pid');
+const wantPid = pidArg >= 0 ? Number(process.argv[pidArg + 1]) : undefined;
+const target = list.find((d) => modelByProductId(d.productId)?.supported && (wantPid === undefined || d.productId === wantPid));
 if (!target) process.exit(0);
 const model = modelByProductId(target.productId)!;
 
@@ -63,7 +66,11 @@ for (const b of [10, 40, 70, 100]) {
 const colors = ['#e11d48', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
 console.log('Painting keys (yellow square should be top-left on every key)');
 const px = model.keyImage.width;
-for (let i = 0; i < keyCount(model); i++) await dev.setKeyImage(i, await solid(px, px, colors[i % colors.length]!, String(i)));
+for (let i = 0; i < keyCount(model); i++) {
+  const upright = await solid(px, px, colors[i % colors.length]!, String(i));
+  if (dev.gen1) await dev.setKeyImage(i, await (await import('../render/renderer.ts')).keyBmp(upright, model.keyImage), upright);
+  else await dev.setKeyImage(i, upright);
+}
 if (model.lcd) {
   console.log('Painting the touch strip, one zone per dial');
   for (let z = 0; z < model.encoders; z++) {
@@ -90,7 +97,8 @@ if (model.infoBar) {
 if (process.argv.includes('--listen')) {
   dev.on('touchPointDown', (i) => console.log(`  touchPoint ${i}`));
   console.log('\nListening for 30 s: press keys, turn and press dials, tap/hold/swipe the strip…');
-  dev.on('report', (dir, b) => dir === 'in' && console.log('  ', summarizeReport('in', b, keyCount(model) + (model.touchPoints ?? 0), model.encoders)));
+  const { summarizeGen1Report } = await import('../protocol/gen1.ts');
+  dev.on('report', (dir, b) => dir === 'in' && console.log('  ', dev.gen1 ? summarizeGen1Report('in', b, keyCount(model)) : summarizeReport('in', b, keyCount(model) + (model.touchPoints ?? 0), model.encoders)));
   dev.on('keyDown', (k) => console.log(`  keyDown ${k}`));
   dev.on('dialRotate', (d, n) => console.log(`  dialRotate ${d} ${n > 0 ? '+' : ''}${n}`));
   dev.on('touch', (e) => console.log(`  touch ${e.type} zone ${e.zone} (${e.x},${e.y})${e.x2 !== undefined ? ` → (${e.x2},${e.y2})` : ''}`));

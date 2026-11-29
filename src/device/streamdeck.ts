@@ -21,6 +21,15 @@ import {
   type Rect,
   type TouchType,
 } from '../protocol/reports.ts';
+import {
+  GEN1_READ_SIZE,
+  Gen1ReportId,
+  decodeGen1Keys,
+  decodeGen1Text,
+  encodeGen1Brightness,
+  encodeGen1KeyImagePages,
+  encodeGen1Reset,
+} from '../protocol/gen1.ts';
 
 export interface DeviceEvents {
   keyDown: [key: number];
@@ -58,6 +67,11 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
   private pumping = false;
   /** Last image per key/zone so a re-attached UI or a wake can repaint instantly. */
   readonly lastKeyImages: (Uint8Array | null)[];
+  /**
+   * True when the hardware speaks the gen-1 wire format (BMP key images, 17-byte feature reports).
+   * Simulators and virtual presses always use the gen-2 format, whatever the model.
+   */
+  readonly gen1: boolean;
 
   constructor(transport: HidTransport, model: ModelInfo) {
     super();
@@ -66,7 +80,8 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
     this.keyStates = new Array(keyCount(model) + model.touchPoints).fill(false);
     this.dialStates = new Array(model.encoders).fill(false);
     this.lastKeyImages = new Array(keyCount(model)).fill(null);
-    transport.onData((d) => this.handleInput(d));
+    this.gen1 = model.protocol === 'gen1' && transport.info.kind === 'usb';
+    transport.onData((d) => this.handleInput(d, this.gen1));
     transport.onError((e) => this.handleDisconnect(e));
   }
 
@@ -78,6 +93,18 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
   }
 
   async open(): Promise<void> {
+    if (this.gen1) {
+      try {
+        this.serial = decodeGen1Text(await this.transport.getFeatureReport(Gen1ReportId.Serial, GEN1_READ_SIZE));
+      } catch { /* fall back to the USB descriptor below */ }
+      if (!this.serial) this.serial = this.transport.info.serialNumber ?? '';
+      try {
+        this.firmware = decodeGen1Text(await this.transport.getFeatureReport(Gen1ReportId.Firmware, GEN1_READ_SIZE)) || 'unknown';
+      } catch {
+        this.firmware = 'unknown';
+      }
+      return;
+    }
     try {
       this.serial = decodeSerial(await this.transport.getFeatureReport(ReportId.FeatureSerial, FEATURE_REPORT_SIZE));
     } catch {
@@ -93,12 +120,14 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
 
   // ---- Output ---------------------------------------------------------------------------------
 
-  /** `preview` is the upright image for the UI mirror when the device needs a flipped one. */
+  /** `jpeg` is the image in the device's own format (a BMP on gen-1 hardware). `preview` is the
+   *  upright JPEG for the UI mirror when the two differ. */
   setKeyImage(key: number, jpeg: Uint8Array, preview?: Uint8Array): Promise<void> {
     if (key < 0 || key >= keyCount(this.model)) return Promise.reject(new RangeError(`key ${key} out of range`));
+    if (!this.model.keyImage.width) return Promise.resolve(); // no displays (Pedal)
     this.lastKeyImages[key] = preview ?? jpeg;
     this.emit('frame', { target: 'key', key, image: preview ?? jpeg });
-    const pages = encodeKeyImagePages(key, jpeg, this.model.packetSize);
+    const pages = this.gen1 ? encodeGen1KeyImagePages(key, jpeg, this.model.packetSize) : encodeKeyImagePages(key, jpeg, this.model.packetSize);
     return this.enqueue(`key:${key}`, async () => {
       for (const p of pages) {
         await this.transport.write(p);
@@ -144,19 +173,20 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
 
   setBrightness(percent: number): Promise<void> {
     this.brightness = Math.max(0, Math.min(100, Math.round(percent)));
-    const r = encodeBrightness(this.brightness);
+    const r = this.gen1 ? encodeGen1Brightness(this.brightness) : encodeBrightness(this.brightness);
     return this.enqueue('brightness', () => this.feature(r));
   }
 
   setSleepDelay(seconds: number): Promise<void> {
     this.sleepDelay = Math.max(0, Math.floor(seconds));
+    if (this.gen1) return Promise.resolve(); // no sleep timer in this firmware
     const r = encodeSleepDelay(this.sleepDelay);
     return this.enqueue('sleep', () => this.feature(r));
   }
 
   reset(): Promise<void> {
     this.lastKeyImages.fill(null);
-    return this.enqueue(`reset:${Date.now()}`, () => this.feature(encodeReset()));
+    return this.enqueue(`reset:${Date.now()}`, () => this.feature(this.gen1 ? encodeGen1Reset() : encodeReset()));
   }
 
   private async feature(r: Uint8Array): Promise<void> {
@@ -177,7 +207,8 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
 
   async close(): Promise<void> {
     this.connected = false;
-    this.queue = [];
+    // Uploads that never ran are settled like on a disconnect, so no caller waits forever.
+    for (const j of this.queue.splice(0)) j.waiters.forEach((w) => w.resolve());
     await this.transport.close();
   }
 
@@ -219,9 +250,12 @@ export class StreamDeckDevice extends EventEmitter<DeviceEvents> {
 
   // ---- Input ----------------------------------------------------------------------------------
 
-  private handleInput(d: Uint8Array): void {
+  private handleInput(d: Uint8Array, gen1 = false): void {
     if (this.listenerCount('report')) this.emit('report', 'in', d);
-    const r = decodeInput(d, this.keyStates.length, this.model.encoders);
+    const wireKeys = gen1 ? decodeGen1Keys(d, this.keyStates.length) : null;
+    const r = gen1
+      ? (wireKeys ? { kind: 'keys' as const, states: wireKeys } : { kind: 'unknown' as const, bytes: d })
+      : decodeInput(d, this.keyStates.length, this.model.encoders);
     switch (r.kind) {
       case 'keys': {
         const n = keyCount(this.model);

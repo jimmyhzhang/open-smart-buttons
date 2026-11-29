@@ -10,7 +10,7 @@ import { keyCount, lcdZoneWidth } from '../protocol/models.ts';
 import { ACTION_MAP, hasSilentVolumeIcon, type ActionCtx, type ActionDef } from './actions.ts';
 import { createPlatform, PermissionError, type Platform } from './platform.ts';
 import { infoBarMode, touchPointMode } from '../shared/neo-options.ts';
-import { orientKey, renderInfoBar, renderKey, renderTouchZone, type KeyVisual, type TouchVisual } from '../render/renderer.ts';
+import { keyBmp, orientKey, renderInfoBar, renderKey, renderTouchZone, type KeyVisual, type TouchVisual } from '../render/renderer.ts';
 import type { ResolvedIcon } from '../render/canvas.ts';
 import type { Store } from './store.ts';
 import { StateHub } from './state-hub.ts';
@@ -881,6 +881,7 @@ export class Session {
     void (async () => {
       try {
         if (slot.kind === 'key') {
+          if (!this.dev.model.keyImage.width) return; // no displays (Pedal)
           const v = this.keyVisual(slot.index);
           const hash = createHash('sha1').update(JSON.stringify(v)).digest('hex');
           if (this.keyHash[slot.index] === hash) return;
@@ -890,7 +891,7 @@ export class Session {
             px,
           );
           const ki = this.dev.model.keyImage;
-          const native = await orientKey(jpeg, px, ki.flipX, ki.flipY);
+          const native = this.dev.gen1 ? await keyBmp(jpeg, ki) : await orientKey(jpeg, px, ki.flipX, ki.flipY);
           if (this.renderSeq.get(k) !== seq) return; // superseded
           this.keyHash[slot.index] = hash;
           await this.dev.setKeyImage(slot.index, native, native === jpeg ? undefined : jpeg);

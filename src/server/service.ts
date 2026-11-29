@@ -19,6 +19,7 @@ import { localSession, type LocalSession } from './session.ts';
 import { aiStatus, resolveEngine, runAi } from '../engine/ai-engines.ts';
 import { hostAppName, onKeepAwakeChange, setHostAppName, type PermissionCheck } from '../engine/platform.ts';
 import { hexPreview, summarizeReport } from '../protocol/reports.ts';
+import { summarizeGen1Report } from '../protocol/gen1.ts';
 import type { AppState, HidLogEntry } from '../shared/types.ts';
 import type { StartErrorKind } from '../shared/native.ts';
 import { warmUserPath } from '../engine/user-env.ts';
@@ -213,7 +214,7 @@ export async function startService(opts: ServiceOptions): Promise<RunningService
       t: Date.now(),
       deviceId,
       dir,
-      summary: summarizeReport(dir, bytes, dev ? dev.model.columns * dev.model.rows + (dev.model.touchPoints ?? 0) : 8, dev?.model.encoders ?? 4),
+      summary: dev?.gen1 ? summarizeGen1Report(dir, bytes, dev.model.columns * dev.model.rows) : summarizeReport(dir, bytes, dev ? dev.model.columns * dev.model.rows + (dev.model.touchPoints ?? 0) : 8, dev?.model.encoders ?? 4),
       hex: hexPreview(bytes, dir === 'in' ? 14 : 16),
     };
     for (const ws of hidSubscribers) send(ws, { type: 'hid', entry: e });

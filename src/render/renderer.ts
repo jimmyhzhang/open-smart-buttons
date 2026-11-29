@@ -1,6 +1,8 @@
 // Key and touch-strip renderer. Produces the exact JPEGs that get paged to the device.
 // Touch zone layouts follow the Elgato SDK feedback layouts ($X1, $A0, $A1, $B1, $C1).
 
+import { encodeGen1Bmp } from '../protocol/gen1.ts';
+import type { KeyImageSpec } from '../protocol/models.ts';
 import { createCanvas, type SKRSContext2D } from '@napi-rs/canvas';
 import { EMOJI_STACK, FONT_STACK, ensureFonts, loadIcon, roundRect, wrapText, type ResolvedIcon } from './canvas.ts';
 import type { TitleAlign } from '../shared/types.ts';
@@ -127,6 +129,15 @@ export async function orientKey(jpeg: Buffer, px: number, flipX: boolean, flipY:
   ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
   ctx.drawImage(img, 0, 0, px, height);
   return c.encode('jpeg', QUALITY);
+}
+
+/** An upright key JPEG as the BMP that gen-1 hardware (Module 6, Mini) expects. */
+export async function keyBmp(jpeg: Buffer, spec: KeyImageSpec): Promise<Uint8Array> {
+  const { loadImage } = await import('@napi-rs/canvas');
+  const c = createCanvas(spec.width, spec.height);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(await loadImage(jpeg), 0, 0, spec.width, spec.height);
+  return encodeGen1Bmp(ctx.getImageData(0, 0, spec.width, spec.height).data, spec);
 }
 
 export async function renderKey(v: KeyVisual, px: number): Promise<Buffer> {

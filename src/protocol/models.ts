@@ -72,6 +72,14 @@ export const MODELS: ModelInfo[] = [
     protocol: 'gen2', columns: 4, rows: 2, keyImage: gen2Key(96, true), encoders: 0,
     lcd: null, touchPoints: 2, infoBar: { width: 248, height: 58 }, packetSize: 1024, supported: true,
   },
+  // Stream Deck Module 6 (DIY control panels). The Elgato app files it under the Mini's codename.
+  // Listed before the Mini so that codename resolves to the model this app can drive.
+  {
+    id: 'module6', codename: '20GAI9901', name: 'Stream Deck Module 6', productIds: [0x00b8],
+    protocol: 'gen1', columns: 3, rows: 2,
+    keyImage: { width: 80, height: 80, format: 'bmp', flipX: false, flipY: true, rotation: 90 },
+    encoders: 0, lcd: null, touchPoints: 0, infoBar: null, packetSize: 1024, supported: true,
+  },
   {
     id: 'mini', codename: '20GAI9901', name: 'Stream Deck Mini', productIds: [0x0063, 0x0090],
     protocol: 'gen1', columns: 3, rows: 2,

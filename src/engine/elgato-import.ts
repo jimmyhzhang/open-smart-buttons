@@ -1,4 +1,5 @@
-// Import Elgato .streamDeckProfile files (manifest version 2).
+// Import Elgato .streamDeckProfile files: manifest versions 2 and 3, as a single profile
+// (`<id>.sdProfile/…`) or as a version 3 package (`Profiles/<id>.sdProfile/…` beside `Resources/`).
 
 import type { ActionInstance, Appearance, Hotkey, Page, Profile, TitleAlign } from '../shared/types.ts';
 import { keyCount, modelByCodename, modelById } from '../protocol/models.ts';
@@ -9,7 +10,8 @@ import { uid } from './store.ts';
 
 type Json = any;
 
-// Maps stored multimedia action indices to supported operations.
+// Maps stored multimedia action indices to supported operations. Other indices (fast forward,
+// rewind, display brightness…) have no equivalent here and import as unsupported.
 const MEDIA_IDX: Record<number, string> = { 0: 'previous', 1: 'playpause', 2: 'next', 3: 'playpause', 4: 'mute', 5: 'volup', 6: 'voldown' };
 
 // Qt::Key → our key names
@@ -50,11 +52,13 @@ export function importElgatoProfile(
 ): ImportResult {
   const files = readZip(data);
   const warnings: string[] = [];
-  const rootManifestName = [...files.keys()].find((n) => /^[^/]+\.sdProfile\/manifest\.json$/.test(n));
+  const rootManifests = [...files.keys()].filter((n) => /^(?:Profiles\/)?[^/]+\.sdProfile\/manifest\.json$/.test(n));
+  const rootManifestName = rootManifests[0];
   if (!rootManifestName) throw new Error('No <id>.sdProfile/manifest.json in archive');
-  const root = rootManifestName.split('/')[0]!;
+  if (rootManifests.length > 1) warnings.push(`This file holds ${rootManifests.length} profiles; only the first was imported`);
+  const root = rootManifestName.slice(0, -'/manifest.json'.length);
   const top: Json = JSON.parse(Buffer.from(files.get(rootManifestName)!).toString('utf8'));
-  if (top.Version && !String(top.Version).startsWith('2')) warnings.push(`Profile version ${top.Version} may not import correctly`);
+  if (top.Version && !/^[23]/.test(String(top.Version))) warnings.push(`Profile version ${top.Version} may not import correctly`);
   const model = modelByCodename(top.Device?.Model) ?? modelById('plus')!;
   if (!modelByCodename(top.Device?.Model)) warnings.push(`Unknown device model ${top.Device?.Model}; imported as ${model.name}`);
   const columns = model.columns;
@@ -62,6 +66,7 @@ export function importElgatoProfile(
   const pages: Record<string, Page> = {};
   const folderParents = new Map<string, { parent: string; title: string }>();
   const pageDirs = new Set<string>();
+  const gotos: Goto[] = [];
   for (const n of files.keys()) {
     const m = n.match(new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/Profiles/([^/]+)/manifest\\.json$`));
     if (m) pageDirs.add(m[1]!);
@@ -94,9 +99,9 @@ export function importElgatoProfile(
       for (const [pos, a] of Object.entries<Json>(ctrl.Actions ?? {})) {
         const [col, row] = pos.split(',').map(Number) as [number, number];
         const isDial = ctrl.Type === 'Encoder';
-        const inst = convertAction(a, isDial, dir, readImage, warnings);
+        const inst = convertAction(a, isDial, dir, readImage, warnings, gotos);
         if (!inst) continue;
-        if (inst.type === 'sd.folder' && inst.settings.folderId) folderParents.set(String(inst.settings.folderId), { parent: pageId, title: (inst.appearance.title ?? '').replace(/\s+/g, ' ').trim() });
+        if (inst.type === 'sd.folder' && inst.settings.folderId) folderParents.set(String(inst.settings.folderId).toLowerCase(), { parent: pageId, title: (inst.appearance.title ?? '').replace(/\s+/g, ' ').trim() });
         if (isDial) {
           if (col < page.dials.length) page.dials[col] = inst;
         } else {
@@ -108,7 +113,10 @@ export function importElgatoProfile(
     pages[pageId] = page;
   }
 
-  const order: string[] = (top.Pages?.Pages ?? []).filter((id: string) => pages[id]);
+  const order: string[] = (top.Pages?.Pages ?? []).map((id: unknown) => String(id).toLowerCase()).filter((id: string) => pages[id]);
+  // `Pages.Default` is the template Elgato copies for new pages. It is not one of the profile's pages.
+  const template = String(top.Pages?.Default ?? '').toLowerCase();
+  if (pages[template] && !order.includes(template) && !folderParents.has(template)) delete pages[template];
   for (const [folderId, { parent, title }] of folderParents) {
     if (pages[folderId] && !order.includes(folderId)) {
       pages[folderId]!.parentId = parent;
@@ -125,6 +133,8 @@ export function importElgatoProfile(
   order.forEach((id, i) => {
     if (!pages[id]!.name) pages[id]!.name = `Page ${i + 1}`;
   });
+  // Go to Page stores a page number, counted from 1.
+  for (const { inst, index } of gotos) inst.settings.pageId = order[index - 1] ?? '';
 
   return {
     profile: {
@@ -140,18 +150,37 @@ export function importElgatoProfile(
   };
 }
 
+interface Goto { inst: ActionInstance; index: number }
+
+/** The steps of a Multi Action: `Actions: [{ Actions: [step, …] }]`, or the steps directly. */
+function childActions(a: Json): Json[] {
+  const list: Json[] = Array.isArray(a.Actions) ? a.Actions : [];
+  const first = list[0];
+  const steps = first && !first.UUID && Array.isArray(first.Actions) ? first.Actions : list;
+  return steps.filter((step: Json) => step && typeof step === 'object' && typeof step.UUID === 'string');
+}
+
 function convertAction(
   a: Json,
   isDial: boolean,
   dir: string,
   readImage: (dir: string, rel: unknown) => string | null,
   warnings: string[],
+  gotos: Goto[],
+  depth = 0,
 ): ActionInstance | null {
   const uuid: string = a.UUID ?? '';
   const s: Json = a.Settings ?? {};
   const state: Json = (a.States ?? [])[a.State ?? 0] ?? {};
   let inst: ActionInstance;
   const make = (type: string) => newInstance(type, uid());
+  const unsupported = () => {
+    const placeholder = make('unsupported');
+    placeholder.settings.elgatoUUID = uuid;
+    placeholder.settings.elgatoName = a.Name ?? '';
+    warnings.push(`Unsupported action ${a.Name ?? uuid} (${uuid})`);
+    return placeholder;
+  };
   switch (uuid) {
     case 'com.elgato.streamdeck.system.website':
       inst = make('system.website');
@@ -160,7 +189,8 @@ function convertAction(
     case 'com.elgato.streamdeck.system.open':
     case 'com.elgato.streamdeck.system.openapp':
       inst = make('system.open');
-      inst.settings.path = s.path ?? s.appPath ?? '';
+      // Open Application stores the app as bundle_path / source; Open stores a path.
+      inst.settings.path = s.path ?? s.appPath ?? s.bundle_path ?? s.source ?? s.app_name ?? '';
       break;
     case 'com.elgato.streamdeck.system.hotkey': {
       inst = make('system.hotkey');
@@ -179,11 +209,34 @@ function convertAction(
       break;
     case 'com.elgato.streamdeck.system.multimedia':
       if (isDial || s.actionIdx === 18) inst = make('system.volume');
+      else if (s.actionIdx !== undefined && MEDIA_IDX[Number(s.actionIdx)] === undefined) inst = unsupported();
       else {
         inst = make('system.multimedia');
         inst.settings.action = MEDIA_IDX[Number(s.actionIdx)] ?? 'playpause';
       }
       break;
+    case 'com.elgato.streamdeck.page.goto':
+      inst = make('sd.page.goto');
+      if (Number.isInteger(s.PageIndex)) gotos.push({ inst, index: s.PageIndex });
+      break;
+    case 'com.elgato.streamdeck.multiactions.delay':
+      inst = make('sd.delay');
+      if (Number.isFinite(Number(s.delay))) inst.settings.ms = Math.max(0, Math.min(60000, Math.round(Number(s.delay))));
+      break;
+    case 'com.elgato.streamdeck.multiactions.routine': {
+      inst = make('sd.multi');
+      const steps: ActionInstance[] = [];
+      let skipped = 0;
+      for (const child of depth ? [] : childActions(a).slice(0, 128)) {
+        const step = convertAction(child, false, dir, readImage, warnings, gotos, depth + 1);
+        // Steps run as key presses; folders, nested Multi Actions and plugin actions cannot.
+        if (step && (step.type === 'sd.delay' || (!['unsupported', 'sd.folder', 'sd.multi'].includes(step.type) && ACTIONS.some((d) => d.meta.type === step.type && d.keyDown)))) steps.push(step);
+        else skipped++;
+      }
+      if (skipped) warnings.push(`Multi Action ${cleanTitle(state.Title) || a.Name || ''}: ${skipped} step${skipped === 1 ? '' : 's'} could not be imported`.replace('  ', ' '));
+      inst.settings.steps = steps;
+      break;
+    }
     case 'com.elgato.streamdeck.system.keybrightness':
       inst = make('sd.brightness');
       break;
@@ -192,17 +245,11 @@ function convertAction(
       break;
     case 'com.elgato.streamdeck.profile.openchild':
       inst = make('sd.folder');
-      inst.settings.folderId = s.ProfileUUID ?? '';
+      inst.settings.folderId = String(s.ProfileUUID ?? '').toLowerCase();
       break;
     default: {
       const def = ACTIONS.find((d) => d.meta.elgato?.includes(uuid));
-      if (def) inst = make(def.meta.type);
-      else {
-        inst = make('unsupported');
-        inst.settings.elgatoUUID = uuid;
-        inst.settings.elgatoName = a.Name ?? '';
-        warnings.push(`Unsupported action ${a.Name ?? uuid} (${uuid})`);
-      }
+      inst = def ? make(def.meta.type) : unsupported();
     }
   }
   const ap: Appearance = { ...inst.appearance };

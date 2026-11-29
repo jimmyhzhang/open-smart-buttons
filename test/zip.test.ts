@@ -4,6 +4,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
 import { createCanvas } from '@napi-rs/canvas';
 import { importElgatoProfile } from '../src/engine/elgato-import.ts';
 import { readZip } from '../src/engine/zip.ts';
+import { assertProfile } from '../src/shared/profile-validation.ts';
 import { uuidToPageDir } from '../src/protocol/elgato-ids.ts';
 
 type Entry = [name: string, contents: string | Buffer, claimedSize?: number];
@@ -103,4 +104,49 @@ test('imports actions, images and folders from a synthetic Stream Deck + profile
   assert.equal(profile.pages[folderId]?.keys[0]?.type, 'sd.back');
   assert.equal(main.keys[1]?.type, 'unsupported');
   assert.ok(warnings.some(w => w.includes('example.fixture.plugin')));
+});
+
+test('imports a version 3 package: plain page folders, Multi Action steps, Go to Page and app paths', () => {
+  const mainId = '20000000-0000-4000-8000-000000000001';
+  const nextId = '20000000-0000-4000-8000-000000000002';
+  const folderId = '20000000-0000-4000-8000-000000000003';
+  const templateId = '20000000-0000-4000-8000-000000000004';
+  const root = 'Profiles/AAAAAAAA-0000-4000-8000-000000000000.sdProfile';
+  const page = (id: string) => `${root}/Profiles/${id.toUpperCase()}`;
+  const fixture = archive(
+    ['Resources/manifest.json', '{"resources":{}}'],
+    [`${root}/manifest.json`, JSON.stringify({ Name: 'Package', Version: '3.0', Device: { Model: '20GBD9901' }, Pages: { Default: templateId, Pages: [mainId, nextId] } })],
+    [`${page(mainId)}/manifest.json`, JSON.stringify({ Controllers: [{ Type: 'Keypad', Actions: {
+      '0,0': { UUID: 'com.elgato.streamdeck.profile.openchild', Settings: { ProfileUUID: folderId.toUpperCase() } },
+      '1,0': { UUID: 'com.elgato.streamdeck.multiactions.routine', Name: 'Multi Action', Actions: [{ Actions: [
+        { UUID: 'com.elgato.streamdeck.system.openapp', Settings: { app_name: 'Notes', bundle_path: '/Applications/Notes.app' } },
+        { UUID: 'com.elgato.streamdeck.multiactions.delay', Settings: { delay: 300 } },
+        { UUID: 'example.fixture.plugin', Name: 'Fixture plugin' },
+        { UUID: 'com.elgato.streamdeck.system.website', Settings: { path: 'https://example.com' } },
+      ] }] },
+      '2,0': { UUID: 'com.elgato.streamdeck.page.goto', Settings: { PageIndex: 2 } },
+      '3,0': { UUID: 'com.elgato.streamdeck.system.multimedia', Settings: { actionIdx: 14 } },
+      '0,1': { UUID: 'com.elgato.streamdeck.system.multimedia', Settings: { actionIdx: 2 } },
+    } }] })],
+    [`${page(nextId)}/manifest.json`, '{}'],
+    [`${page(folderId)}/manifest.json`, '{}'],
+    [`${page(templateId)}/manifest.json`, '{}'],
+  );
+
+  const { profile, warnings } = importElgatoProfile(fixture, () => { throw new Error('no images in this fixture'); });
+  assertProfile(profile);
+  assert.deepEqual(profile.pageOrder, [mainId, nextId]);
+  assert.deepEqual(Object.keys(profile.pages).sort(), [mainId, nextId, folderId]);
+  const keys = profile.pages[mainId]!.keys;
+  assert.equal(keys[0]?.settings.folderId, folderId);
+  assert.equal(profile.pages[folderId]?.parentId, mainId);
+  const steps = keys[1]?.settings.steps as { type: string; settings: Record<string, unknown> }[];
+  assert.deepEqual(steps.map((step) => step.type), ['system.open', 'sd.delay', 'system.website']);
+  assert.equal(steps[0]!.settings.path, '/Applications/Notes.app');
+  assert.equal(steps[1]!.settings.ms, 300);
+  assert.equal(keys[2]?.settings.pageId, nextId);
+  assert.equal(keys[3]?.type, 'unsupported');
+  assert.equal(keys[4]?.settings.action, 'next');
+  assert.ok(warnings.some((w) => w.includes('1 step could not be imported')));
+  assert.ok(!warnings.some((w) => w.includes('not in the page list')));
 });

@@ -1,9 +1,13 @@
-// Elgato profile page-directory ids (`Profiles/<ID>/`): the page UUID's 128 bits, shifted left by 2,
-// written as 26 base-32 digits with the alphabet below, plus a trailing 'Z'.
+// Elgato profile page-directory ids (`Profiles/<ID>/`). Version 2 profiles write the page UUID's
+// 128 bits, shifted left by 2, as 26 base-32 digits with the alphabet below, plus a trailing 'Z'.
+// Version 3 profiles name the directory with the UUID itself, in upper case.
 
 const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTVW';
 
+const PLAIN_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function pageDirToUuid(dir: string): string | null {
+  if (PLAIN_UUID.test(dir)) return dir.toLowerCase();
   const s = dir.endsWith('Z') ? dir.slice(0, -1) : dir;
   if (s.length !== 26) return null;
   let n = 0n;
